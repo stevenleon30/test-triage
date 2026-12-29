@@ -1,6 +1,7 @@
 name: Test triage
 on: pull_request
 permissions:
+  contents: read
   pull-requests: write
 jobs:
   triage:
@@ -12,10 +13,29 @@ jobs:
           node-version: 20
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: PLAYWRIGHT_JSON_OUTPUT_NAME=report.json npx playwright test --reporter=json || true
-      - run: npx tsx triage.ts report.json > comment.md
+
+      # Keep going on failure so triage can comment. The last step fails the job.
+      - name: Run Playwright tests
+        id: tests
+        continue-on-error: true
+        run: npx playwright test --reporter=json
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: report.json
+
+      - name: Triage failures
+        if: steps.tests.outcome == 'failure'
+        run: npx tsx triage.ts report.json > comment.md
         env:
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
-      - run: gh pr comment ${{ github.event.number }} --body-file comment.md
+
+      - name: Comment on the pull request
+        if: steps.tests.outcome == 'failure'
+        run: gh pr comment ${{ github.event.number }} --body-file comment.md
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fail the job if any test failed
+        if: always() && steps.tests.outcome == 'failure'
+        run: |
+          echo "Playwright tests failed. See the triage comment on the pull request."
+          exit 1
